@@ -24,6 +24,7 @@ window.initRainBanner = function (canvasId, opts) {
     'uniform sampler2D iChannel0;\n' +
     'uniform sampler2D iChannel1;\n' +
     'uniform float u_crossfade;\n' +
+    'uniform float u_rainReveal;\n' +
     'uniform vec2 u_bgScale;\n' +
     '#define S(a, b, t) smoothstep(a, b, t)\n' +
     'vec3 N13(float p) {\n' +
@@ -99,7 +100,8 @@ window.initRainBanner = function (canvasId, opts) {
     '    float rainAmount = iMouse.z>0. ? M.y : sin(T*.05)*.3+.7;\n' +
     '    float maxBlur = mix(3., 6., rainAmount);\n' +
     '    float minBlur = 2.;\n' +
-    '    UV = (UV-.5)*(.9+zoom*.1)+.5;\n' +
+    '    float reveal = smoothstep(0., 1., u_rainReveal);\n' +
+    '    UV = (UV-.5)*mix(1./1.05, .9+zoom*.1, reveal)+.5;\n' +
     '    float staticDrops = S(-.5, 1., rainAmount)*2.;\n' +
     '    float layer1 = S(.25, .75, rainAmount);\n' +
     '    float layer2 = S(.0, .5, rainAmount);\n' +
@@ -107,14 +109,14 @@ window.initRainBanner = function (canvasId, opts) {
     '    vec2 e = vec2(.001, 0.);\n' +
     '    float cx = Drops(uv+e, t, staticDrops, layer1, layer2).x;\n' +
     '    float cy = Drops(uv+e.yx, t, staticDrops, layer1, layer2).x;\n' +
-    '    vec2 n = vec2(cx-c.x, cy-c.x);\n' +
-    '    float focus = mix(maxBlur-c.y, minBlur, S(.1, .2, c.x));\n' +
+    '    vec2 n = vec2(cx-c.x, cy-c.x) * reveal;\n' +
+    '    float focus = mix(maxBlur-c.y, minBlur, S(.1, .2, c.x)) * reveal;\n' +
     '    vec2 bgUV = UV * u_bgScale + (1.0 - u_bgScale) * 0.5;\n' +
     '    vec3 col = textureLod(iChannel0, bgUV+n, focus).rgb;\n' +
     '    float pt = (T+3.)*.5;\n' +
-    '    float colFade = sin(pt*.2)*.5+.5;\n' +
+    '    float colFade = (sin(pt*.2)*.5+.5) * reveal;\n' +
     '    col *= mix(vec3(1.), vec3(.8, .9, 1.3), colFade);\n' +
-    '    float vignette = 1.-dot(UV-=.5, UV);\n' +
+    '    float vignette = 1.-dot(UV-.5, UV-.5) * reveal;\n' +
     '    col *= vignette;\n' +
     '    vec3 col2 = textureLod(iChannel1, bgUV+n, focus).rgb;\n' +
     '    col2 *= mix(vec3(1.), vec3(.8, .9, 1.3), colFade) * vignette;\n' +
@@ -124,7 +126,15 @@ window.initRainBanner = function (canvasId, opts) {
 
   // --- WebGL2 Setup ---
   var gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
-  if (!gl) return;
+  if (!gl) {
+    canvas.style.backgroundSize = 'cover';
+    canvas.style.backgroundPosition = 'center';
+    window.updateRainBannerBg = function (url) {
+      canvas.style.backgroundImage = 'url(' + JSON.stringify(url) + ')';
+    };
+    window.updateRainBannerBg(opts.backgroundUrl);
+    return;
+  }
 
   function compileShader(gl, type, source) {
     var shader = gl.createShader(type);
@@ -168,6 +178,7 @@ window.initRainBanner = function (canvasId, opts) {
   var locChannel0 = gl.getUniformLocation(program, 'iChannel0');
   var locChannel1 = gl.getUniformLocation(program, 'iChannel1');
   var locCrossfade = gl.getUniformLocation(program, 'u_crossfade');
+  var locRainReveal = gl.getUniformLocation(program, 'u_rainReveal');
   var locBgScale = gl.getUniformLocation(program, 'u_bgScale');
 
   function createTexture() {
@@ -225,16 +236,28 @@ window.initRainBanner = function (canvasId, opts) {
     gl.generateMipmap(gl.TEXTURE_2D);
   }
 
-  updateTexture(texture0, createDefaultTexture());
-  updateTexture(texture1, createDefaultTexture());
+  var placeholder = createDefaultTexture();
+  updateTexture(texture0, placeholder);
+  updateTexture(texture1, placeholder);
 
   var currentBgUrl = null;
+  var pendingTexture = null;
+  var backgrounds = [null, null];
   var activeTex = 0;
   var crossfade = 0.0;
   var crossfadeTarget = 0.0;
   var crossfadeSpeed = 0.015;
   var bgScale = [1.0, 1.0];
   var bgImageW = 1024, bgImageH = 1024;
+  var revealStart = -Infinity;
+  var expandingCover = null;
+  canvas.addEventListener('cover-reveal', function (event) {
+    expandingCover = null;
+    // Catch up to the zoom timeline if the article took longer to load.
+    revealStart = event.detail.rainStart;
+    // Scrolling back to the header can precede the visibility observer by a frame.
+    if (frameId === null) draw(performance.now());
+  });
 
   function updateBgScale() {
     var scaleX = canvas.width / bgImageW;
@@ -244,25 +267,46 @@ window.initRainBanner = function (canvasId, opts) {
     bgScale[1] = Math.max(scaleY / cover, 0.001);
   }
 
+  function showTexture(index, transitioning) {
+    activeTex = index;
+    crossfade = transitioning ? 1.0 : 0.0;
+    crossfadeTarget = 1.0;
+    bgImageW = backgrounds[index].width;
+    bgImageH = backgrounds[index].height;
+    updateBgScale();
+  }
+
   function loadBgTexture(url) {
-    if (!url || url === currentBgUrl) return;
+    if (!url) return;
+    url = new URL(url, document.baseURI).href;
+    if (url === currentBgUrl) return pendingTexture;
     currentBgUrl = url;
+    pendingTexture = null;
+    var transition = document.querySelector('.cover-transition');
+    expandingCover = transition && !transition.classList.contains('returning') ? transition : null;
+    var transitioning = !!transition;
+    revealStart = -Infinity;
+    // The previous page is often still in WebGL's other crossfade texture.
+    if (backgrounds[activeTex] && backgrounds[activeTex].url === url) return;
+    var next = 1 - activeTex;
+    if (backgrounds[next] && backgrounds[next].url === url) {
+      showTexture(next, transitioning);
+      return;
+    }
+
     var img = new Image();
     img.crossOrigin = 'anonymous';
-    var targetTex = activeTex === 0 ? texture1 : texture0;
-    img.onload = function () {
-      updateTexture(targetTex, img);
-      activeTex = activeTex === 0 ? 1 : 0;
-      crossfade = 0.0;
-      crossfadeTarget = 1.0;
-      if (img.naturalWidth && img.naturalHeight) {
-        bgImageW = img.naturalWidth;
-        bgImageH = img.naturalHeight;
-        updateBgScale();
-      }
-    };
-    img.onerror = function () { /* keep current */ };
+    img.decoding = 'async';
     img.src = url;
+    pendingTexture = img.decode().then(function () {
+      if (url !== currentBgUrl) return;
+      updateTexture(next === 0 ? texture0 : texture1, img);
+      backgrounds[next] = { url: url, width: img.naturalWidth, height: img.naturalHeight };
+      showTexture(next, transitioning);
+    }).catch(function () {
+      if (url === currentBgUrl) currentBgUrl = null;
+    });
+    return pendingTexture;
   }
 
   window.updateRainBannerBg = loadBgTexture;
@@ -300,9 +344,27 @@ window.initRainBanner = function (canvasId, opts) {
 
   // --- Render Loop ---
   var startTime = performance.now();
-  function render(time) {
-    if (!program) return;
+  var frameId = requestAnimationFrame(render);
+  if ('IntersectionObserver' in window) {
+    var visibility = new IntersectionObserver(function (entries) {
+      var visible = entries[entries.length - 1].isIntersecting;
+      if (visible && frameId === null) {
+        frameId = requestAnimationFrame(render);
+      } else if (!visible) {
+        cancelAnimationFrame(frameId);
+        frameId = null;
+      }
+    }, { rootMargin: '160px 0px 0px' });
+    visibility.observe(canvas.parentElement);
+  }
 
+  function render(time) {
+    frameId = requestAnimationFrame(render);
+    if (expandingCover && expandingCover.isConnected) return;
+    draw(time);
+  }
+
+  function draw(time) {
     // Animate crossfade
     if (crossfade < crossfadeTarget) {
       crossfade = Math.min(crossfade + crossfadeSpeed, crossfadeTarget);
@@ -325,10 +387,9 @@ window.initRainBanner = function (canvasId, opts) {
     gl.uniform1i(locChannel1, 1);
 
     gl.uniform1f(locCrossfade, activeTex === 1 ? crossfade : (1.0 - crossfade));
+    gl.uniform1f(locRainReveal, Math.max(0, Math.min(1, (time - revealStart) / 670)));
     gl.uniform2f(locBgScale, bgScale[0], bgScale[1]);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
-    requestAnimationFrame(render);
   }
-  requestAnimationFrame(render);
 };

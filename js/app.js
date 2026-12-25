@@ -1123,7 +1123,7 @@ const sideBar = $('#sidebar');
 const siteBrand = $('#brand');
 var toolBtn = $('#tool'), toolPlayer, backToTop, goToComment, showContents;
 var siteSearch = $('#search');
-var siteNavHeight, headerHightInner, headerHight;
+var siteNavHeight, headerHightInner, headerHight, navThreshold;
 var oWinHeight = window.innerHeight;
 var oWinWidth = window.innerWidth;
 var LOCAL_HASH = 0, LOCAL_URL = window.location.href;
@@ -1279,6 +1279,10 @@ const resizeHandle = function (event) {
   siteNavHeight = siteNav.height();
   headerHightInner = siteHeader.height();
   headerHight = headerHightInner + $('#waves').height();
+  // On posts, switch when the top of the waves crosses the bottom of the bar.
+  const isPost = document.querySelector('#main > .article.wrap');
+  navThreshold = headerHightInner - (isPost ? siteNavHeight : 0);
+  siteNav.toggleClass('show', window.pageYOffset > navThreshold);
 
   if(oWinWidth != window.innerWidth)
     sideBarToggleHandle(null, 1);
@@ -1292,7 +1296,7 @@ const scrollHandle = function (event) {
   var winHeight = window.innerHeight;
   var docHeight = getDocHeight();
   var contentVisibilityHeight = docHeight > winHeight ? docHeight - winHeight : document.body.scrollHeight - winHeight;
-  var SHOW = window.pageYOffset > headerHightInner;
+  var SHOW = window.pageYOffset > navThreshold;
   var startScroll = window.pageYOffset > 0;
 
   if (SHOW) {
@@ -1885,7 +1889,11 @@ const postBeauty = function () {
     fullscreenBtn.addEventListener('click', fullscreenHandle);
     caption && caption.addEventListener('click', fullscreenHandle);
 
-    if(code_container && code_container.find("tr").length > 15) {
+    const lineCount = code_container ? code_container.find("tr").length : 0;
+    if (lineCount && lineCount <= 15) {
+      element.style.setProperty('--code-height', 'calc(' + lineCount + 'lh + .625rem)');
+    }
+    if(lineCount > 15) {
 
       code_container.style.maxHeight = "300px";
       code_container.insertAdjacentHTML('beforeend', '<div class="show-btn"><i class="ic i-angle-down"></i></div>');
@@ -2233,6 +2241,8 @@ const pjaxReload = function () {
       }); // 'transition.slideRightOut'
   }
 
+  if (document.querySelector('.cover-transition')) return
+
   $('#main').innerHTML = ''
   $('#main').appendChild(loadCat.lastChild.cloneNode(true));
   pageScroll(0);
@@ -2337,9 +2347,15 @@ const siteRefresh = function (reload) {
 
   Loader.hide()
 
-  setTimeout(function(){
-    positionInit()
-  }, 500);
+  const coverTransition = document.querySelector('.cover-transition')
+  if (!coverTransition) {
+    setTimeout(positionInit, 500)
+  } else if (!coverTransition.classList.contains('returning')) {
+    const postUrl = LOCAL_URL
+    setTimeout(function() {
+      if (postUrl === LOCAL_URL && !window.scrollY) positionInit()
+    }, 1450)
+  }
 
   cardActive()
 
