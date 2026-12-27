@@ -7,6 +7,71 @@ window.initRainBanner = function (canvasId, opts) {
   var canvas = document.getElementById(canvasId);
   if (!canvas) return;
 
+  // Sample the decoded photo, before the rain shader changes its colours.
+  const container = document.getElementById('container');
+  const coverHues = new Map();
+  function sampleHue(image) {
+    const sample = document.createElement('canvas');
+    const size = 40;
+    sample.width = sample.height = size;
+    const ctx = sample.getContext('2d');
+    ctx.drawImage(image, 0, 0, size, size);
+    const pixels = ctx.getImageData(0, 0, size, size).data;
+    const photo = new Float32Array(24);
+    const subject = new Float32Array(24);
+    function vote(bins, hue, weight) {
+      bins[hue] += weight;
+      bins[(hue + 23) % 24] += weight * .5;
+      bins[(hue + 1) % 24] += weight * .5;
+    }
+    const linear = Array.from({ length: 256 }, (_, n) =>
+      n <= 10 ? n / 3294.6 : ((n / 255 + .055) / 1.055) ** 2.4);
+
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] < 128) continue;
+      const r = linear[pixels[i]], g = linear[pixels[i + 1]], b = linear[pixels[i + 2]];
+      // Linear sRGB to the two chromatic axes of OKLab.
+      const l = Math.cbrt(.412222 * r + .536333 * g + .051446 * b);
+      const m = Math.cbrt(.211904 * r + .680700 * g + .107397 * b);
+      const s = Math.cbrt(.088302 * r + .281719 * g + .629979 * b);
+      const x = 1.977998 * l - 2.428592 * m + .450594 * s;
+      const y = .025904 * l + .782772 * m - .808676 * s;
+      const chroma = Math.hypot(x, y);
+      if (chroma < .025 || m < .2 || m > .97) continue;
+      // Prefer the central subject over a broad sky or background. Cap
+      // chroma here so a pastel subject can compete with saturated pixels.
+      const hue = Math.round(Math.atan2(y, x) * 12 / Math.PI + 24) % 24;
+      const dx = (i / 4) % size + .5 - size / 2;
+      const dy = Math.floor(i / (4 * size)) + .5 - size / 2;
+      if (dx * dx + dy * dy <= (size / 4) ** 2) vote(subject, hue, Math.min(chroma, .055));
+      vote(photo, hue, Math.min(chroma, .12));
+    }
+    const bins = Math.max(...subject) >= 2 ? subject : photo;
+    const peak = Math.max(...bins);
+    if (peak < 2) return null;
+    const hue = bins.indexOf(peak) * 15;
+    // Bias landscape greens towards mint and deep blues towards ice blue.
+    if (hue >= 120 && hue <= 165) return (hue + 180) / 2;
+    if (hue >= 225 && hue <= 270) return (hue + 220) / 2;
+    return hue;
+  }
+
+  function updateCoverTheme(url, image) {
+    const isPost = container.querySelector('#main > .article.wrap');
+    if (image && !coverHues.has(url)) {
+      try {
+        coverHues.set(url, sampleHue(image));
+      } catch {
+        // A blocked canvas read must never interrupt the banner or navigation.
+        coverHues.set(url, null);
+      }
+    }
+    const hue = isPost && coverHues.get(url);
+    container.classList.toggle('cover-themed', hue != null);
+    if (hue == null) container.style.removeProperty('--cover-hue');
+    else container.style.setProperty('--cover-hue', hue);
+  }
+
   var vsSource = '#version 300 es\n' +
     'in vec4 aPosition;\n' +
     'out vec2 vUv;\n' +
@@ -127,10 +192,20 @@ window.initRainBanner = function (canvasId, opts) {
   // --- WebGL2 Setup ---
   var gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
   if (!gl) {
+    let latest;
     canvas.style.backgroundSize = 'cover';
     canvas.style.backgroundPosition = 'center';
     window.updateRainBannerBg = function (url) {
+      latest = url;
       canvas.style.backgroundImage = 'url(' + JSON.stringify(url) + ')';
+      updateCoverTheme(url);
+      if (coverHues.has(url) || !container.querySelector('#main > .article.wrap')) return;
+      const image = new Image();
+      image.crossOrigin = 'anonymous';
+      image.onload = () => {
+        if (url === latest) updateCoverTheme(url, image);
+      };
+      image.src = url;
     };
     window.updateRainBannerBg(opts.backgroundUrl);
     return;
@@ -279,6 +354,7 @@ window.initRainBanner = function (canvasId, opts) {
   function loadBgTexture(url) {
     if (!url) return;
     url = new URL(url, document.baseURI).href;
+    updateCoverTheme(url);
     if (url === currentBgUrl) return pendingTexture;
     currentBgUrl = url;
     pendingTexture = null;
@@ -303,6 +379,7 @@ window.initRainBanner = function (canvasId, opts) {
       updateTexture(next === 0 ? texture0 : texture1, img);
       backgrounds[next] = { url: url, width: img.naturalWidth, height: img.naturalHeight };
       showTexture(next, transitioning);
+      updateCoverTheme(url, img);
     }).catch(function () {
       if (url === currentBgUrl) currentBgUrl = null;
     });

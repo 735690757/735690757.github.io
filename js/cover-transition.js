@@ -84,7 +84,7 @@
 
     // Counter-scale the image as the clipping frame changes aspect ratio.
     const cardScale = zoom * Math.max(card.box.width / width, card.box.height / height);
-    const startScale = start ? start.imageWidth / width : returning ? 1.05 : cardScale;
+    const startScale = start ? (start.imageScale ?? start.imageWidth / width) : returning ? 1.05 : cardScale;
     const endScale = returning ? cardScale : 1.05;
     const scales = [];
     for (let i = 0; i <= 32; i++) {
@@ -201,6 +201,15 @@
       { duration: 150, fill: 'both' });
   }
 
+  function cardTrip(link, home) {
+    const image = link.querySelector('img');
+    return {
+      home, post: link.href, src: image.currentSrc, scroll: scrollY, link, card: measureCard(link),
+      // Keep the live cards, including the selected sort, page and lazy-loaded images.
+      list: [...document.querySelectorAll('#main > :not(script)')]
+    };
+  }
+
   function openCard(link) {
     const image = link.querySelector('img');
     if (!image?.naturalWidth || !image.currentSrc) return false;
@@ -210,11 +219,7 @@
     const home = switching ? journey.home : location.href;
     if (switching) pjax.abortRequest(pjax.request);
     stopEntry();
-    const trip = journey = {
-      home, post: link.href, src: image.currentSrc, scroll: scrollY, link, card: measureCard(link),
-      // Keep the live cards, including the selected sort, page and lazy-loaded images.
-      list: [...document.querySelectorAll('#main > :not(script)')]
-    };
+    const trip = journey = cardTrip(link, home);
 
     // Reserve the PJAX history entry immediately so Back works before the response.
     // Changing cards during the same pending navigation replaces that one entry.
@@ -239,8 +244,129 @@
     return true;
   }
 
+  const page = document.getElementById('container');
+  let pull;
+
+  function resetPull() {
+    if (!pull) return;
+    clearTimeout(pull.timer);
+    pull.rebound?.cancel();
+    if (pull.bg) {
+      pull.bg.remove();
+      pull.cover.remove();
+      page.classList.remove('cover-pulling');
+      page.style.removeProperty('transform');
+      page.style.removeProperty('clip-path');
+    }
+    pull = null;
+  }
+
+  function startPull(event, point) {
+    if (!journey || layer || journey.link.isConnected || location.href !== journey.post ||
+        scrollY > 0 || reducedMotion.matches || !page.querySelector('#main > .article.wrap') ||
+        event.target.closest('#nav, #tool, a, button, input, select, textarea, [role="button"]')) return;
+    if (pull?.rebound) resetPull();
+    if (pull) return;
+    pull = {
+      x: point.clientX, y: point.clientY, last: event.timeStamp,
+      distance: 0, speed: 0, threshold: Math.min(150, Math.max(90, innerHeight * .17))
+    };
+  }
+
+  const crop = radius => `inset(0 0 calc(100% - 100vh) 0 round ${radius}px)`;
+
+  function movePull(event, point) {
+    if (!pull || pull.rebound || pull.released) return;
+    const dx = point.clientX - pull.x;
+    const dy = point.clientY - pull.y;
+    if (!pull.bg) {
+      if (Math.hypot(dx, dy) < 6) return;
+      // Leave upward swipes and horizontal browser gestures to the browser.
+      if (scrollY > 0 || dy < Math.abs(dx) * 1.2 || !event.cancelable) return resetPull();
+      stopEntry();
+      pull.bg = document.createElement('div');
+      pull.bg.className = 'cover-pull-bg';
+      pull.bg.style.backgroundImage = 'url(' + JSON.stringify(journey.src) + ')';
+      document.body.append(pull.bg);
+      // Animate opacity on a single layer, without invalidating the entire article.
+      pull.cover = document.createElement('div');
+      pull.cover.className = 'cover-pull-image';
+      pull.cover.style.backgroundImage = pull.bg.style.backgroundImage;
+      page.append(pull.cover);
+      page.classList.add('cover-pulling');
+    }
+    if (event.cancelable) event.preventDefault();
+    const distance = Math.max(0, dy - 6);
+    const dt = Math.max(1, event.timeStamp - pull.last);
+    const velocity = (distance - pull.distance) / dt;
+    pull.speed = dt > 100 ? 0 : pull.speed + (velocity - pull.speed) * (1 - Math.exp(-dt / 35));
+    pull.last = event.timeStamp;
+    pull.distance = distance;
+
+    // Resist long pulls so the cover stays in reach on small screens.
+    const progress = 1 - Math.exp(-distance / pull.threshold);
+    pull.scale = 1 - .32 * progress;
+    const y = Math.min(pull.threshold * 1.4, innerHeight * .32) * progress;
+    pull.radius = 34 * progress;
+    page.style.transform = `translateY(${y}px) scale(${pull.scale})`;
+    page.style.clipPath = crop(pull.radius);
+    pull.cover.style.opacity = Math.min(1, (distance / pull.threshold) ** 1.5);
+  }
+
+  function endPull(event) {
+    if (!pull || pull.rebound || pull.released) return;
+    if (!pull.bg) return resetPull();
+    const speed = event && event.timeStamp - pull.last < 90 ? pull.speed : 0;
+    if (event && (pull.distance >= pull.threshold || (pull.distance > 45 && speed > .8))) {
+      pull.released = true;
+      pull.timer = setTimeout(resetPull, 1000);
+      history.back();
+      return;
+    }
+    pull.cover.animate([{ opacity: pull.cover.style.opacity }, { opacity: 0 }],
+      { duration: 220, easing: 'ease-out', fill: 'forwards' });
+    pull.rebound = page.animate([
+      { transform: page.style.transform, clipPath: page.style.clipPath },
+      { transform: 'translateY(0) scale(1)', clipPath: crop(0) }
+    ], { duration: 320, easing: 'cubic-bezier(.2,.85,.25,1.08)', fill: 'forwards' });
+    pull.rebound.onfinish = resetPull;
+  }
+
+  for (const surface of page.querySelectorAll('#header, #waves')) {
+    surface.addEventListener('mousedown', event => {
+      if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      startPull(event, event);
+      if (pull) event.preventDefault();
+    });
+    surface.addEventListener('touchstart', event => {
+      if (event.touches.length === 1) startPull(event, event.touches[0]);
+      else endPull();
+    }, { passive: true });
+    surface.addEventListener('touchmove', event => {
+      if (event.touches.length === 1) movePull(event, event.touches[0]);
+      else endPull();
+    }, { passive: false });
+    surface.addEventListener('touchend', endPull);
+    surface.addEventListener('touchcancel', () => endPull());
+  }
+  window.addEventListener('mousemove', event => {
+    if (event.buttons & 1) movePull(event, event);
+  });
+  window.addEventListener('mouseup', event => {
+    if (!event.button) endPull(event);
+  });
+  for (const type of ['blur', 'pagehide', 'resize', 'scroll']) window.addEventListener(type, resetPull);
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape') endPull();
+  });
+
   function beginReturn(trip) {
-    const start = snapshot();
+    const start = pull?.bg ? {
+      box: document.getElementById('rain-canvas').getBoundingClientRect(),
+      imageScale: pull.scale * 1.05,
+      clipPath: 'none', borderRadius: pull.radius + 'px', filter: 'none', opacity: 1, backdrop: 1
+    } : snapshot();
+    resetPull();
     stopEntry();
     const overlay = createLayer(trip.src, true);
     if (start) {
@@ -275,6 +401,12 @@
 
   // The preview handler runs first and consumes clicks generated by a long press.
   document.addEventListener('click', event => {
+    // The release after a drag is not a click on the page or returning cover.
+    if (pull?.bg && event.detail && !event.target.closest('#nav, #tool, a, button')) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
         event.shiftKey || event.altKey || !window.pjax || !Element.prototype.animate ||
         reducedMotion.matches) return;
@@ -341,9 +473,14 @@
       }
       expand(journey, snapshot());
     } else {
+      resetPull();
       stopEntry();
       clearLayer();
-      journey = null;
+      // A title or "more" link on the same card has the same return target.
+      const trigger = event.triggerElement;
+      const link = trigger?.closest?.('article')?.querySelector(selector);
+      journey = link && link.href === trigger.href && link.querySelector('img')?.naturalWidth
+        ? cardTrip(link, location.href) : null;
     }
   }, true);
 

@@ -1767,6 +1767,124 @@ const postFancybox = function(p) {
   }
 }
 
+let stopTextReveal
+
+const revealPostText = function () {
+  stopTextReveal?.()
+  stopTextReveal = null
+  const body = document.querySelector('#main > .article .post > .body.md')
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+  if (!body || reduced.matches || !window.IntersectionObserver || !Element.prototype.animate) return
+
+  // A direct visit can restore the reading position behind the loading screen.
+  if (!document.body.classList.contains('loaded')) {
+    const ready = new MutationObserver(() => {
+      if (document.body.classList.contains('loaded')) revealPostText()
+    })
+    ready.observe(document.body, { attributeFilter: ['class'] })
+    stopTextReveal = () => ready.disconnect()
+    return
+  }
+
+  const active = new Set()
+  const frames = [
+    { opacity: .06, translate: '0 8px', filter: 'blur(3px)' },
+    { opacity: 1, translate: '0 0', filter: 'blur(0)' }
+  ]
+  const play = (el, delay) => el.animate(frames, {
+    duration: 420, delay, easing: 'cubic-bezier(.22,.7,.2,1)', fill: 'backwards'
+  })
+
+  // Inline links and bold text can produce several rectangles on one visual line.
+  function measure(el) {
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const box = el.getBoundingClientRect()
+    const centers = []
+    for (const rect of range.getClientRects()) {
+      const y = rect.top + rect.height / 2 - box.top
+      if (rect.width && (!centers.length || y - centers[centers.length - 1] > rect.height * .6)) {
+        centers.push(y)
+      }
+    }
+    const cuts = centers.slice(1).map((y, i) => (centers[i] + y) / 2)
+    return { el, box, top: el.offsetTop, left: el.offsetLeft, cuts }
+  }
+
+  function reveal({ el, box, top, left, cuts }, delay) {
+    // Keep heading anchors intact and bound the work for exceptionally long blocks.
+    if (el.tagName !== 'P' || !cuts.length || cuts.length > 11) {
+      const animation = play(el, delay)
+      const cancel = () => animation.cancel()
+      active.add(cancel)
+      animation.onfinish = animation.oncancel = () => active.delete(cancel)
+      return
+    }
+
+    // Clip temporary, non-interactive copies. The original keeps its line breaks,
+    // document flow, selection and link targets throughout the animation.
+    const edges = [0, ...cuts, box.height]
+    const lines = []
+    const cleanup = () => {
+      lines.forEach(line => line.remove())
+      el.removeAttribute('data-revealing')
+      active.delete(cleanup)
+    }
+    active.add(cleanup)
+    for (let i = 0; i < edges.length - 1; i++) {
+      const line = el.cloneNode(true)
+      line.removeAttribute('id')
+      line.setAttribute('aria-hidden', 'true')
+      line.setAttribute('inert', '')
+      line.classList.add('reveal-line')
+      Object.assign(line.style, {
+        top: top + 'px', left: left + 'px', width: box.width + 'px',
+        clipPath: `inset(${edges[i]}px 0 ${box.height - edges[i + 1]}px 0)`
+      })
+      lines.push(line)
+      el.before(line)
+      const animation = play(line, delay + i * Math.min(65, 325 / cuts.length))
+      if (i === edges.length - 2) animation.onfinish = animation.oncancel = cleanup
+    }
+    el.setAttribute('data-revealing', '')
+  }
+
+  const observer = new IntersectionObserver(entries => {
+    const visible = []
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue
+      observer.unobserve(entry.target)
+      // A jump via the table of contents should leave the reading area clear.
+      if (entry.boundingClientRect.top < innerHeight * .25) continue
+      visible.push(measure(entry.target))
+    }
+    visible.forEach((item, i) => reveal(item, Math.min(i * 55, 165)))
+  }, { rootMargin: '0px 0px 12px' })
+
+  for (const el of body.children) {
+    if (!el.matches('p, h1, h2, h3, h4, h5, h6') || !el.textContent.trim()) continue
+    if (el.querySelector('img, svg, video, audio, iframe, canvas, math, .katex, .fancybox, [id], input, button, script')) continue
+    observer.observe(el)
+  }
+  const clear = () => {
+    active.forEach(cancel => cancel())
+    active.clear()
+  }
+  stopTextReveal = () => {
+    observer.disconnect()
+    clear()
+    body.removeEventListener('pointerdown', clear)
+    body.removeEventListener('focusin', clear)
+    window.removeEventListener('resize', clear)
+    reduced.removeEventListener?.('change', stopTextReveal)
+    stopTextReveal = null
+  }
+  body.addEventListener('pointerdown', clear)
+  body.addEventListener('focusin', clear)
+  window.addEventListener('resize', clear)
+  reduced.addEventListener?.('change', stopTextReveal)
+}
+
 const postBeauty = function () {
   loadComments();
 
@@ -2197,10 +2315,119 @@ const algoliaSearch = function(pjax) {
     }
   });
 }
+// Generate one small displacement map. Red and green encode the sample
+// offsets toward the centre of the lens, strongest near the rounded rim.
+const addNavLens = function(pill) {
+  if (!CSS.supports('backdrop-filter', 'url(#nav-lens)')) return
+  const canvas = document.createElement('canvas')
+  const w = canvas.width = 120
+  const h = canvas.height = 48
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  const map = ctx.createImageData(w, h)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = x + .5 - Math.max(h / 2, Math.min(w - h / 2, x + .5))
+      const dy = y + .5 - h / 2
+      const r = Math.hypot(dx, dy) / (h / 2)
+      const bend = 127 * Math.min(1, r) ** 3 / (h / 2)
+      const i = (y * w + x) * 4
+      map.data[i] = 128 - dx * bend
+      map.data[i + 1] = 128 - dy * bend
+      map.data[i + 3] = 255
+    }
+  }
+  ctx.putImageData(map, 0, 0)
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none'
+  svg.innerHTML = `<defs><filter id="nav-lens" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feImage href="${canvas.toDataURL()}" width="100%" height="100%" preserveAspectRatio="none" result="lens"/>
+    <feDisplacementMap in="SourceGraphic" in2="lens" scale="13" xChannelSelector="R" yChannelSelector="G"/>
+  </filter></defs>`
+  pill.appendChild(svg)
+  pill.style.backdropFilter = 'url(#nav-lens) blur(1px) saturate(155%)'
+}
+
+const initNavPill = function(menu) {
+  const enabled = matchMedia('(min-width: 768px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)')
+  const pill = document.createElement('li')
+  pill.className = 'nav-pill'
+  pill.setAttribute('aria-hidden', 'true')
+  menu.prepend(pill)
+
+  let frame, lastTime, x, width, targetX, targetWidth, glint, targetGlint
+  const animate = time => {
+    const dt = Math.max(0, time - lastTime)
+    lastTime = time
+    // Stretch in transit and settle to the label width, even after a reversal.
+    const distance = targetX - x
+    const stretch = Math.min(36, Math.abs(distance) * .48)
+    x += distance * (1 - Math.exp(-dt / 55))
+    width += (targetWidth + stretch - width) * (1 - Math.exp(-dt / 62))
+    glint += (targetGlint - glint) * (1 - Math.exp(-dt / 75))
+    const moving = Math.abs(targetX - x) + Math.abs(targetWidth - width) + Math.abs(targetGlint - glint) > .1
+    if (!moving) {
+      x = targetX
+      width = targetWidth
+    }
+    pill.style.transform = 'translate3d(' + (x - width / 2) + 'px, 0, 0)'
+    pill.style.width = width + 'px'
+    pill.style.setProperty('--glint', glint + '%')
+    frame = moving ? requestAnimationFrame(animate) : null
+  }
+
+  const move = (item, pointerX) => {
+    if (!enabled.matches || !item) {
+      cancelAnimationFrame(frame)
+      frame = null
+      pill.classList.remove('visible')
+      return
+    }
+    const rect = item.getBoundingClientRect()
+    const pull = pointerX == null ? 0 : (pointerX - rect.left - rect.width / 2) * .08
+    targetGlint = pointerX == null ? 30 : 10 + 80 * (pointerX - rect.left) / rect.width
+    targetWidth = rect.width
+    targetX = rect.left - menu.getBoundingClientRect().left + rect.width / 2 + pull
+    pill.style.top = item.offsetTop - 3 + 'px'
+    pill.style.height = rect.height + 6 + 'px'
+    if (!pill.classList.contains('visible')) {
+      x = targetX
+      width = targetWidth
+      glint = targetGlint
+      pill.classList.add('visible')
+    }
+    if (!frame) {
+      lastTime = performance.now()
+      frame = requestAnimationFrame(animate)
+    }
+  }
+
+  const current = () => menu.querySelector(':scope > .item.active, :scope > .item.expand')
+  const sync = () => {
+    if (enabled.matches && !pill.firstChild) addNavLens(pill)
+    menu.classList.toggle('has-pill', enabled.matches)
+    move(menu.querySelector(':scope > .item:hover') || current())
+  }
+  const track = event => {
+    if (!enabled.matches) return
+    const item = event.target.closest('#nav .menu > .item')
+    move(item || current(), item && !event.target.closest('.submenu') ? event.clientX : null)
+  }
+  menu.addEventListener('pointerover', track)
+  menu.addEventListener('pointermove', track)
+  menu.addEventListener('pointerleave', () => move(current()))
+  if (enabled.addEventListener) enabled.addEventListener('change', sync)
+  window.addEventListener('resize', sync)
+  document.fonts.ready.then(sync)
+  return sync
+}
+let refreshNavPill
 const domInit = function() {
   $.each('.overview .menu > .item', function(el) {
     siteNav.child('.menu').appendChild(el.cloneNode(true));
   })
+  refreshNavPill = initNavPill(siteNav.child('.menu'))
 
   loadCat.addEventListener('click', Loader.vanish);
   menuToggle.addEventListener('click', sideBarToggleHandle);
@@ -2335,6 +2562,7 @@ const siteRefresh = function (reload) {
   resizeHandle()
 
   menuActive()
+  refreshNavPill()
 
   sideBarTab()
   sidebarTOC()
@@ -2342,6 +2570,7 @@ const siteRefresh = function (reload) {
   registerExtURL()
   postBeauty()
   tabFormat()
+  revealPostText()
 
   toolPlayer.player.load(LOCAL.audio || CONFIG.audio || {})
 

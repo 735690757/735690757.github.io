@@ -1538,19 +1538,42 @@ main >.inner {
   justify-content: center;
   transform-origin: top left;
 }
-.cover-transition .cover-backdrop {
-  z-index: -1;
-  inset: -4rem;
-  background-size: cover;
-  background-position: center;
-  filter: blur(2rem) brightness(0.68);
-}
 .cover-transition img {
   flex: none;
   margin: 0;
   max-width: none;
   -o-object-fit: cover;
      object-fit: cover;
+}
+.cover-transition .cover-backdrop,
+.cover-pull-bg {
+  z-index: -1;
+  inset: -4rem;
+  background-size: cover;
+  background-position: center;
+  filter: blur(2rem) brightness(0.68);
+}
+.cover-pull-bg {
+  position: fixed;
+  pointer-events: none;
+}
+#container.cover-pulling {
+  transform-origin: top center;
+  cursor: grabbing;
+  -webkit-user-select: none;
+     -moz-user-select: none;
+          user-select: none;
+}
+#container.cover-pulling > .cover-pull-image {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 100vh;
+  min-height: 25rem;
+  z-index: 9999;
+  pointer-events: none;
+  background-size: cover;
+  background-position: center;
+  transform: scale(1.05);
 }
 body.loaded #main .index.wrap.restored,
 body.loaded #main .index.wrap.restored .segments > .item.show,
@@ -1630,21 +1653,50 @@ body.loaded #main .index.wrap.restored .lozaded {
 }
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   #container:has(#main > .article.wrap) #nav.show {
-    background: linear-gradient(to bottom, var(--grey-1-a5), var(--grey-1-a3));
+    background-color: var(--cover-glass, transparent);
+    background-image: linear-gradient(to bottom, var(--grey-1-a5), var(--grey-1-a3));
     backdrop-filter: blur(12px) saturate(165%);
     color: var(--grey-7);
     text-shadow: none;
     box-shadow: inset 0 -1px rgba(255,255,255,0.45), 0 1px 0 var(--grey-9-a1), 0 4px 18px rgba(0,0,0,0.06);
   }
   [data-theme="dark"] #container:has(#main > .article.wrap) #nav.show {
-    background: linear-gradient(to bottom, var(--grey-1-a7), var(--grey-1-a5));
+    background-image: linear-gradient(to bottom, var(--grey-1-a7), var(--grey-1-a5));
     box-shadow: inset 0 -1px rgba(255,255,255,0.12), 0 4px 18px rgba(0,0,0,0.2);
   }
 }
 #nav .menu {
+  position: relative;
   padding: 0.625rem 0;
   margin: 0;
   width: 100%;
+}
+#nav .menu.has-pill > .item > a::before {
+  display: none;
+}
+#nav .menu:not(.has-pill) .nav-pill {
+  display: none;
+}
+#nav .menu .nav-pill {
+  position: absolute;
+  left: 0;
+  pointer-events: none;
+  border-radius: 999px;
+  background: linear-gradient(145deg, rgba(255,255,255,0.24), rgba(255,255,255,0.06) 55%, rgba(255,255,255,0.2));
+  backdrop-filter: blur(3px) saturate(155%);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,0.75), inset 0 -1px 2px rgba(255,255,255,0.5), inset 0 0 6px rgba(255,255,255,0.32), 0 2px 8px rgba(20,35,65,0.14);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+#nav .menu .nav-pill::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(ellipse 34% 46% at var(--glint, 30%) 0%, rgba(255,255,255,0.65), transparent), radial-gradient(ellipse 25% 32% at calc(100% - var(--glint, 30%)) 100%, rgba(255,255,255,0.45), transparent);
+}
+#nav .menu .nav-pill.visible {
+  opacity: 1;
 }
 #nav .menu .item {
   display: inline-block;
@@ -1730,6 +1782,14 @@ body.loaded #main .index.wrap.restored .lozaded {
 }
 #nav .menu .item.dropdown:hover .submenu {
   display: block;
+}
+#nav.show .menu .nav-pill {
+  background: linear-gradient(115deg, rgba(110,221,215,0.32), rgba(175,193,243,0.21) 55%, rgba(244,135,187,0.28));
+  box-shadow: inset 0 1px 1px #fff, inset 0 -1px 2px rgba(255,255,255,0.8), inset 0 0 5px rgba(72,112,160,0.2), 0 2px 8px rgba(60,86,128,0.16);
+}
+[data-theme="dark"] #nav.show .menu .nav-pill {
+  background: linear-gradient(115deg, rgba(110,221,215,0.23), rgba(244,135,187,0.2));
+  box-shadow: inset 0 1px 1px rgba(255,255,255,0.46), inset 0 -1px 2px rgba(255,255,255,0.24), 0 2px 8px rgba(0,0,0,0.22);
 }
 #nav .right {
   display: inline-flex;
@@ -2563,6 +2623,44 @@ body.loaded #main .index.wrap.restored .lozaded {
     margin: 2.5rem auto 1.25rem !important;
   }
 }
+
+@supports (color: oklch(50% 0.1 30)) {
+  #container.cover-themed {
+    --cover-glass: oklch(80% .13 var(--cover-hue) / .35);
+    --cover-ink: oklch(48% .13 var(--cover-hue));
+    --cover-light: oklch(81% .14 calc(var(--cover-hue) + 12));
+    --cover-shadow: oklch(55% .13 var(--cover-hue) / .25);
+  }
+
+  [data-theme="dark"] #container.cover-themed {
+    --cover-glass: oklch(62% .14 var(--cover-hue) / .38);
+    --cover-ink: oklch(81% .11 var(--cover-hue));
+  }
+
+  #container.cover-themed #nav.show .nav-pill {
+    background: linear-gradient(115deg, var(--cover-glass), var(--cover-shadow));
+  }
+
+  #container.cover-themed #sidebar .contents,#container.cover-themed #quick,#container.cover-themed #tool.affix {
+    --primary-color: var(--cover-ink);
+  }
+
+  #container.cover-themed #sidebar .tab .item:is(.active, :hover) {
+    background-image: linear-gradient(115deg, oklch(89% .075 var(--cover-hue)), var(--cover-light));
+    color: oklch(30% .085 var(--cover-hue));
+    box-shadow: 0 2px 10px var(--cover-shadow);
+  }
+
+  [data-theme="dark"] #container.cover-themed #sidebar .tab .item:is(.active, :hover) {
+    background-image: linear-gradient(115deg, var(--cover-glass), var(--cover-shadow));
+    color: oklch(90% .08 var(--cover-hue));
+  }
+
+  #container.cover-themed #quick .percent {
+    background: linear-gradient(90deg, oklch(69% .15 var(--cover-hue)), var(--cover-light));
+    box-shadow: 0 0 5px var(--cover-shadow);
+  }
+}
 .post.block {
   padding: 0 2rem;
 }
@@ -2954,6 +3052,25 @@ body.loaded #main .index.wrap.restored .lozaded {
           background-clip: text;
   color: transparent;
   animation: rainbow 60s linear infinite;
+}
+.article .md .reveal-line {
+  position: absolute;
+  margin: 0;
+  pointer-events: none;
+  -webkit-user-select: none;
+     -moz-user-select: none;
+          user-select: none;
+}
+.article .md [data-revealing] {
+  opacity: 0;
+}
+@media print {
+  .article .md .reveal-line {
+    display: none;
+  }
+  .article .md [data-revealing] {
+    opacity: 1;
+  }
 }
 .article .md .anchor::before,
 .article .md .anchor::after {
