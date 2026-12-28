@@ -2347,6 +2347,7 @@ const addNavLens = function(pill) {
   </filter></defs>`
   pill.appendChild(svg)
   pill.style.backdropFilter = 'url(#nav-lens) blur(1px) saturate(155%)'
+  pill.parentElement.style.setProperty('--menu-lens', 'url(#nav-lens) blur(12px) saturate(155%)')
 }
 
 const initNavPill = function(menu) {
@@ -2410,6 +2411,14 @@ const initNavPill = function(menu) {
     move(menu.querySelector(':scope > .item:hover') || current())
   }
   const track = event => {
+    const row = event.target.closest('.submenu > .item')
+    if (row) {
+      const panel = row.parentElement
+      const rect = row.getBoundingClientRect()
+      panel.style.setProperty('--row-top', row.offsetTop + 'px')
+      panel.style.setProperty('--row-height', row.offsetHeight + 'px')
+      panel.style.setProperty('--glint', 10 + 80 * (event.clientX - rect.left) / rect.width + '%')
+    }
     if (!enabled.matches) return
     const item = event.target.closest('#nav .menu > .item')
     move(item || current(), item && !event.target.closest('.submenu') ? event.clientX : null)
